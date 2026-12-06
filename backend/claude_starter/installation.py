@@ -193,6 +193,8 @@ class Installer:
             / f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{uuid.uuid4().hex[:8]}"
         )
         release.mkdir(mode=0o700)
+        # Release app copies exist for rollback only; keep them out of Spotlight/Launchpad.
+        (self.paths.releases / ".metadata_never_index").touch()
         shutil.copytree(
             source / "backend",
             release / "backend",
