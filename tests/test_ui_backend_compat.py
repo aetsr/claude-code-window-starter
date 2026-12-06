@@ -229,6 +229,31 @@ class StatusResponseTests(unittest.TestCase):
             countdown = data["windows"]["five_hour"]["countdown"]
             self.assertEqual(countdown, "—")
 
+    def test_status_exposes_weekly_window_and_usage_observation(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            paths = _make_paths(d)
+            _enabled_config(paths)
+            now = datetime.now(timezone.utc)
+            observation = {
+                "captured_at": now.isoformat(),
+                "source": "oauth_usage_api",
+                "limits": {
+                    "five_hour": {
+                        "used_percentage": 24.0,
+                        "resets_at": (now + timedelta(hours=3)).isoformat(),
+                    },
+                    "weekly": {
+                        "used_percentage": 48.0,
+                        "resets_at": (now + timedelta(days=2)).isoformat(),
+                    },
+                },
+            }
+            update_state(paths, lambda s: s.__setitem__("usage_observation", observation))
+            data = self._get_status_data(paths)
+            self.assertEqual(data["schedule"]["observed_window"]["used_percentage"], 24.0)
+            self.assertEqual(data["schedule"]["weekly_window"]["used_percentage"], 48.0)
+            self.assertEqual(data["usage_observation"]["source"], "oauth_usage_api")
+
 
 # ---------------------------------------------------------------------------
 # 3. Config get — AppModel.parseConfig() contract

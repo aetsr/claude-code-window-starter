@@ -58,6 +58,14 @@ enum JSONValue: Codable, Sendable, CustomStringConvertible {
     }
 }
 
+struct ScheduledActionItem: Identifiable, Equatable, Sendable {
+    let id: String
+    let scheduledAt: Date
+    let status: String
+    let confidence: String
+    let error: String?
+}
+
 struct ClientSettings: Codable, Equatable {
     var scheduleTime = "08:00"
     var timezone = "Europe/Berlin"
@@ -72,6 +80,7 @@ struct ClientSettings: Codable, Equatable {
     var notificationID = ""
     var telegramEnabled = false
     var notificationIsChannel = false
+    var showMenuBarCountdown = false
 
     // Window configuration
     var fiveHourEnabled = true
@@ -90,6 +99,7 @@ struct ClientSettings: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case scheduleTime, timezone, model, prompt, timeout, enabled, backgroundEnabled, catchUp
         case telegramUserID, telegramChatID, notificationID, telegramEnabled, notificationIsChannel
+        case showMenuBarCountdown
         case fiveHourEnabled, fiveHourAnchorISO, fiveHourIntervalMinutes
         case fiveHourMode, busyStartLocal, busyEndLocal, activeWeekdays
         case fiveHourStrategy, resetGraceSeconds
@@ -113,6 +123,7 @@ struct ClientSettings: Codable, Equatable {
         notificationID = try values.decodeIfPresent(String.self, forKey: .notificationID) ?? notificationID
         telegramEnabled = try values.decodeIfPresent(Bool.self, forKey: .telegramEnabled) ?? telegramEnabled
         notificationIsChannel = try values.decodeIfPresent(Bool.self, forKey: .notificationIsChannel) ?? notificationIsChannel
+        showMenuBarCountdown = try values.decodeIfPresent(Bool.self, forKey: .showMenuBarCountdown) ?? showMenuBarCountdown
         fiveHourEnabled = try values.decodeIfPresent(Bool.self, forKey: .fiveHourEnabled) ?? fiveHourEnabled
         fiveHourMode = try values.decodeIfPresent(String.self, forKey: .fiveHourMode) ?? fiveHourMode
         busyStartLocal = try values.decodeIfPresent(String.self, forKey: .busyStartLocal) ?? busyStartLocal
@@ -142,6 +153,7 @@ struct ClientSettings: Codable, Equatable {
         try values.encode(notificationID, forKey: .notificationID)
         try values.encode(telegramEnabled, forKey: .telegramEnabled)
         try values.encode(notificationIsChannel, forKey: .notificationIsChannel)
+        try values.encode(showMenuBarCountdown, forKey: .showMenuBarCountdown)
         try values.encode(fiveHourEnabled, forKey: .fiveHourEnabled)
         try values.encode(fiveHourMode, forKey: .fiveHourMode)
         try values.encode(busyStartLocal, forKey: .busyStartLocal)

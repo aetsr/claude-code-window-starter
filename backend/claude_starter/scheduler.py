@@ -122,6 +122,7 @@ def schedule_snapshot(
     state = load_state(paths)
     observation = _fresh_observation(state.get("usage_observation"), current)
     observed_window = observation.get("limits", {}).get("five_hour") if observation else None
+    weekly = observation.get("limits", {}).get("weekly") if observation else None
 
     if not window.get("enabled"):
         status = "disabled"
@@ -149,7 +150,6 @@ def schedule_snapshot(
         next_action = _next_action_at(today_actions, current)
         if next_action is None:
             next_action = _next_weekday_action(config, local_now.date(), current)
-        weekly = observation.get("limits", {}).get("weekly") if observation else None
         status = "weekly_exhausted" if _limit_exhausted(weekly) else "scheduled"
         if not config.get("enabled") and status == "scheduled":
             status = "automation_disabled"
@@ -167,6 +167,7 @@ def schedule_snapshot(
             "strategy": window["strategy"],
         },
         "observed_window": observed_window,
+        "weekly_window": weekly,
         "usage_source": observation.get("source") if observation else None,
         "usage_captured_at": observation.get("captured_at") if observation else None,
         "today_actions": today_actions,

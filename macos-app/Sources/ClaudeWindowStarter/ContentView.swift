@@ -1,7 +1,78 @@
+import AppKit
 import SwiftUI
+
+private enum ToolbarTab: String, CaseIterable {
+    case status = "Status"
+    case settings = "Settings"
+    case telegram = "Telegram"
+}
 
 struct ContentView: View {
     @ObservedObject var model: AppModel
+    @State private var selectedTab: ToolbarTab = .status
+    @State private var showClaudeAdvanced = false
+
+    private var automationBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.enabled },
+            set: { model.setAutomationEnabled($0) }
+        )
+    }
+
+    private var fiveHourBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.fiveHourEnabled },
+            set: { model.setFiveHourEnabled($0) }
+        )
+    }
+
+    private var fiveHourModeBinding: Binding<String> {
+        Binding(
+            get: { model.settings.fiveHourMode },
+            set: { model.setFiveHourMode($0) }
+        )
+    }
+
+    private var weeklyBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.weeklyEnabled },
+            set: { model.setWeeklyEnabled($0) }
+        )
+    }
+
+    private var telegramBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.telegramEnabled },
+            set: { model.setTelegramEnabled($0) }
+        )
+    }
+
+    private var modelBinding: Binding<String> {
+        Binding(
+            get: { model.settings.model },
+            set: { model.setModel($0) }
+        )
+    }
+
+    private var menuBarCountdownBinding: Binding<Bool> {
+        Binding(
+            get: { model.settings.showMenuBarCountdown },
+            set: { model.setShowMenuBarCountdown($0) }
+        )
+    }
+
+    private var headerSubtitle: String {
+        if model.automationBlocked { return "Action required" }
+        if model.settings.enabled {
+            return model.settings.backgroundEnabled ? "Active · Sleep prevented" : "Active"
+        }
+        return "Paused"
+    }
+
+    private var headerDotColor: Color {
+        if model.automationBlocked || model.lastError != nil { return .orange }
+        return model.settings.enabled ? .green : .secondary
+    }
 
     private var telegramPillValue: String {
         if !model.settings.telegramEnabled { return "Off" }
@@ -33,245 +104,677 @@ struct ContentView: View {
         return .secondary
     }
 
+    private var claudePillValue: String {
+        if !model.claudeInstalled { return "Missing" }
+        if model.claudeAuthStatus == "authenticated" { return "Ready" }
+        if model.claudeAuthStatus == "unknown" { return "Unknown" }
+        return "Login"
+    }
+
+    private var claudePillColor: Color {
+        if !model.claudeInstalled { return .red }
+        if model.claudeAuthStatus == "authenticated" { return .green }
+        if model.claudeAuthStatus == "unknown" { return .secondary }
+        return .orange
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 10)
+                .padding(.horizontal, 14)
+                .padding(.top, 11)
+                .padding(.bottom, 9)
+
+            Picker("", selection: $selectedTab) {
+                ForEach(ToolbarTab.allCases, id: \.self) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 14)
+            .padding(.bottom, 9)
+
             Divider()
-            TabView {
-                mainTab.tabItem { Label("Automation", systemImage: "sparkles") }
-                telegramTab.tabItem { Label("Telegram", systemImage: "paperplane") }
+
+            Group {
+                switch selectedTab {
+                case .status:
+                    statusTab
+                case .settings:
+                    settingsTab
+                case .telegram:
+                    telegramTab
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
             Divider()
-            bottomBar
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+
+            footerBar
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
         }
-        .frame(minWidth: 580, minHeight: 640)
-        .onAppear { model.perform(["status"]) }
+        .frame(width: 400, height: 540)
+        .onAppear {
+            NSApp.activate(ignoringOtherApps: true)
+            model.bootstrap()
+        }
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
-                if !Task.isCancelled { model.perform(["status"]) }
+                if !Task.isCancelled {
+                    await model.refreshStatus(silent: true)
+                }
             }
         }
-        .onChange(of: model.settings.backgroundEnabled) { _ in
-            guard !model.isSavingBackground else { return }
-            model.saveBackgroundImmediately()
-        }
-        .onChange(of: model.settings.enabled) { _ in model.saveConfiguration() }
-        .onChange(of: model.settings.fiveHourEnabled) { _ in model.saveConfiguration() }
-        .onChange(of: model.settings.weeklyEnabled) { _ in model.saveConfiguration() }
-        .onChange(of: model.settings.telegramEnabled) { _ in model.saveConfiguration() }
-        .onChange(of: model.settings.model) { _ in model.saveConfiguration() }
     }
 
     // MARK: – Header
 
     private var header: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 10) {
-                LogoMark(size: 32)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Claude Window Starter").font(.headline)
-                    Text("Claude Code 5-hour window scheduler").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                // Sleep mode control
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("Sleep prevention").font(.caption2).foregroundStyle(.secondary)
-                    Picker("", selection: $model.settings.backgroundEnabled) {
-                        Text("Off").tag(false)
-                        Text("On").tag(true)
+        HStack(spacing: 10) {
+            LogoMark(size: 26)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    Text("Claude Window Starter")
+                        .font(.subheadline.weight(.semibold))
+                    if model.busy {
+                        ProgressView()
+                            .controlSize(.mini)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 130)
+                }
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(headerDotColor)
+                        .frame(width: 6, height: 6)
+                    Text(headerSubtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
             }
+            Spacer()
+            Button {
+                model.setBackgroundEnabled(!model.settings.backgroundEnabled)
+            } label: {
+                Image(systemName: model.settings.backgroundEnabled ? "moon.zzz.fill" : "moon.zzz")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(model.settings.backgroundEnabled ? .orange : .secondary)
+                    .frame(width: 26, height: 22)
+                    .background(
+                        model.settings.backgroundEnabled
+                            ? Color.orange.opacity(0.14)
+                            : Color.secondary.opacity(0.1),
+                        in: RoundedRectangle(cornerRadius: 6)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help(model.settings.backgroundEnabled
+                ? "Sleep prevention is on (click to allow sleep)"
+                : "Sleep prevention is off (click to keep Mac awake)")
 
-            if model.settings.backgroundEnabled {
+            Toggle("", isOn: automationBinding)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+                .help("Enable scheduled window triggers")
+        }
+    }
+
+    // MARK: – Status Tab (Toolbar Dashboard)
+
+    private var statusTab: some View {
+        ScrollView {
+            VStack(spacing: 10) {
+                alertBanner
+
+                // Quota & Windows
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let now = context.date
+                    VStack(spacing: 10) {
+                        toolbarCard {
+                            fiveHourQuotaSection(now: now)
+                            Divider()
+                            weeklyQuotaSection(now: now)
+                            Divider()
+                            HStack {
+                                HStack(spacing: 4) {
+                                    Text(model.usageSourceText)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    if model.usageIsStale {
+                                        Text("(stale)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.orange)
+                                    }
+                                }
+                                Spacer()
+                                BadgePill(
+                                    text: model.adaptiveConfidence.capitalized,
+                                    color: confidenceColor(model.adaptiveConfidence)
+                                )
+                            }
+                        }
+
+                        if model.settings.fiveHourEnabled {
+                            todayPlanCard(now: now)
+                        }
+                    }
+                }
+
+                // Quick Actions
+                HStack(spacing: 8) {
+                    Button {
+                        model.syncUsage()
+                    } label: {
+                        Label("Sync Usage", systemImage: "arrow.triangle.2.circlepath")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    .disabled(model.busy)
+
+                    Button {
+                        model.perform(["run", "--trigger", "macos_ui"])
+                    } label: {
+                        Label("Run Now", systemImage: "play.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                    .disabled(model.busy)
+                }
+
+                // Compact System Strip
                 HStack(spacing: 6) {
-                    Image(systemName: "moon.zzz.fill").foregroundStyle(.orange).font(.caption)
-                    Text("Sleep prevention is on — screen may dim, battery usage may increase.")
-                        .font(.caption).foregroundStyle(.orange)
+                    StatusPill(
+                        title: "Net",
+                        value: model.networkOnline ? "OK" : "Off",
+                        color: model.networkOnline ? .green : .orange
+                    )
+                    StatusPill(
+                        title: "Awake",
+                        value: model.powerAssertion ? "On" : "Off",
+                        color: model.powerAssertion ? .blue : .secondary
+                    )
+                    StatusPill(
+                        title: "Claude",
+                        value: claudePillValue,
+                        color: claudePillColor
+                    )
+                    StatusPill(
+                        title: "TG",
+                        value: telegramPillValue,
+                        color: telegramPillColor
+                    )
+                    Spacer(minLength: 0)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(14)
+        }
+    }
+
+    @ViewBuilder
+    private var alertBanner: some View {
+        if !model.claudeInstalled {
+            compactBanner(
+                icon: "exclamationmark.triangle.fill",
+                color: .red,
+                message: "Claude Code CLI not found in PATH."
+            ) { EmptyView() }
+        } else if model.claudeAuthStatus != "authenticated" && model.claudeAuthStatus != "unknown" {
+            compactBanner(
+                icon: "person.crop.circle.badge.exclamationmark",
+                color: .orange,
+                message: "Claude CLI is not signed in."
+            ) {
+                Button("Copy Login") {
+                    model.copyClaudeLoginCommand()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+        } else if model.hasLoadedBackend && !model.networkOnline {
+            compactBanner(
+                icon: "wifi.slash",
+                color: .orange,
+                message: "Offline — waiting for internet connection."
+            ) { EmptyView() }
+        } else if model.fiveHourCalibrationNeeded || model.weeklyCalibrationNeeded {
+            compactBanner(
+                icon: "exclamationmark.triangle.fill",
+                color: .orange,
+                message: "Window calibration needed."
+            ) {
+                Button("Fix") {
+                    selectedTab = .settings
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fiveHourQuotaSection(now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Label("5-Hour Window", systemImage: "clock.arrow.2.circlepath")
+                    .font(.caption.weight(.semibold))
+                BadgePill(
+                    text: model.settings.fiveHourMode == "manual" ? "Manual" : "Adaptive",
+                    color: .blue
+                )
+                Spacer()
+                if let pct = model.fiveHourUsagePercent {
+                    Text("\(Int(pct.rounded()))%")
+                        .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                        .foregroundStyle(usageColor(pct))
+                } else {
+                    Text("—")
+                        .font(.system(.subheadline, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
             }
 
-            // Status pills
-            HStack(spacing: 6) {
-                StatusPill(title: "Internet", value: model.networkOnline ? "Connected" : "None",
-                           color: model.networkOnline ? .green : .orange)
-                StatusPill(title: "Sleep", value: model.powerAssertion ? "On" : "Off",
-                           color: model.powerAssertion ? .blue : .secondary)
-                StatusPill(title: "Automation", value: model.settings.enabled ? "On" : "Off",
-                           color: model.settings.enabled ? .green : .secondary)
-                StatusPill(title: "Telegram", value: telegramPillValue,
-                           color: telegramPillColor)
-                if model.automationBlocked {
-                    StatusPill(title: "Action required", value: "!", color: .red)
+            if let pct = model.fiveHourUsagePercent {
+                ProgressView(value: min(max(pct, 0), 100), total: 100)
+                    .tint(usageColor(pct))
+                    .controlSize(.small)
+            }
+
+            HStack {
+                if let reset = model.fiveHourResetDate, reset > now {
+                    Text("Resets in \(AppModel.countdown(to: reset, now: now))")
+                        .font(.caption.monospacedDigit())
+                    Text("· \(model.formatTimeOnly(reset))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if model.settings.fiveHourMode == "manual", model.fiveHourIsCalibrated {
+                    Text("Next run in \(AppModel.countdown(to: model.fiveHourNextRunDate, now: now))")
+                        .font(.caption.monospacedDigit())
+                    Text("· \(model.fiveHourNextRunText)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("No active window observed")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if model.busy {
-                    ProgressView().scaleEffect(0.65).frame(width: 16, height: 16)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func weeklyQuotaSection(now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Label("Weekly Limit", systemImage: "calendar")
+                    .font(.caption.weight(.semibold))
+                if model.settings.weeklyEnabled {
+                    BadgePill(text: "Trigger On", color: .green)
+                }
+                Spacer()
+                if let pct = model.weeklyUsagePercent {
+                    Text("\(Int(pct.rounded()))%")
+                        .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                        .foregroundStyle(usageColor(pct))
+                } else {
+                    Text("—")
+                        .font(.system(.subheadline, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if let pct = model.weeklyUsagePercent {
+                ProgressView(value: min(max(pct, 0), 100), total: 100)
+                    .tint(usageColor(pct))
+                    .controlSize(.small)
+            }
+
+            HStack {
+                if let reset = model.weeklyResetDate, reset > now {
+                    Text("Resets \(model.formatDateTime(reset))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(AppModel.countdown(to: reset, now: now))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                } else if model.settings.weeklyEnabled && model.weeklyIsCalibrated {
+                    Text("Next run: \(model.weeklyNextRunText)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(model.weeklyCountdown)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Weekly reset not yet observed")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
                 }
             }
         }
     }
 
-    // MARK: – Main Tab
+    @ViewBuilder
+    private func todayPlanCard(now: Date) -> some View {
+        toolbarCard {
+            if model.settings.fiveHourMode == "adaptive" {
+                HStack {
+                    Text("Today's Plan")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Text("\(model.settings.busyStartLocal)–\(model.settings.busyEndLocal) · \(model.formattedWeekdaysSummary())")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
 
-    private var mainTab: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                // General
-                settingsCard {
+                if let next = model.nextActionDate {
                     HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Automation").font(.subheadline).fontWeight(.medium)
-                            Text("Enables scheduled window triggers")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                        Text("Next anchor")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         Spacer()
-                        Toggle("", isOn: $model.settings.enabled).labelsHidden()
+                        Text("\(model.formatTimeOnly(next)) · in \(AppModel.countdown(to: next, now: now))")
+                            .font(.caption.monospacedDigit().weight(.medium))
                     }
-                    Divider()
+                } else {
                     HStack {
-                        Text("Timezone").font(.subheadline)
+                        Text("Next anchor")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         Spacer()
-                        TextField("Europe/Berlin", text: $model.settings.timezone)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 180)
-                            .multilineTextAlignment(.trailing)
+                        Text("None remaining today")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
-                // Adaptive five-hour planner
-                settingsCard {
-                    HStack {
-                        Label("Adaptive 5-Hour Planner", systemImage: "clock.arrow.2.circlepath")
-                            .font(.subheadline).fontWeight(.semibold)
-                        Spacer()
-                        Toggle("", isOn: $model.settings.fiveHourEnabled).labelsHidden()
+                if model.todayActions.isEmpty {
+                    Text("No anchors scheduled for today")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 72), spacing: 6, alignment: .leading)],
+                        alignment: .leading,
+                        spacing: 6
+                    ) {
+                        ForEach(model.todayActions) { action in
+                            actionChip(action)
+                        }
                     }
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Work start").font(.caption).foregroundStyle(.secondary)
-                            TextField("08:00", text: $model.settings.busyStartLocal)
-                                .textFieldStyle(.roundedBorder).frame(width: 90)
-                        }
-                        Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Work end").font(.caption).foregroundStyle(.secondary)
-                            TextField("17:00", text: $model.settings.busyEndLocal)
-                                .textFieldStyle(.roundedBorder).frame(width: 90)
-                        }
+                }
+            } else {
+                HStack {
+                    Text("Manual Schedule")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Text("Every 5h 3m")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if model.fiveHourIsCalibrated {
+                    HStack {
+                        Text(model.fiveHourCountdown)
+                            .font(.system(.title3, design: .monospaced).weight(.semibold))
                         Spacer()
+                        Text(model.fiveHourNextRunText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("Manual mode selected — set remaining time in Settings.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                if let last = model.fiveHourLastResultText {
+                    Text(last)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func actionChip(_ action: ScheduledActionItem) -> some View {
+        let style = actionVisualStyle(action.status)
+        return HStack(spacing: 4) {
+            Image(systemName: style.icon)
+                .font(.system(size: 10))
+                .foregroundStyle(style.color)
+            Text(model.formatTimeOnly(action.scheduledAt))
+                .font(.caption.monospacedDigit())
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(style.color.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+        .help("\(action.status.replacingOccurrences(of: "_", with: " ")) (\(action.confidence))")
+    }
+
+    private func actionVisualStyle(_ status: String) -> (icon: String, color: Color) {
+        switch status {
+        case "anchor_succeeded", "manual_window_detected":
+            return ("checkmark.circle.fill", .green)
+        case "anchor_failed":
+            return ("xmark.circle.fill", .red)
+        case "skipped_missed", "weekly_exhausted":
+            return ("forward.circle.fill", .secondary)
+        default:
+            return ("clock", .blue)
+        }
+    }
+
+    // MARK: – Settings Tab
+
+    private var settingsTab: some View {
+        ScrollView {
+            VStack(spacing: 10) {
+                // 5-Hour Scheduler
+                toolbarCard {
+                    HStack {
+                        Label("5-Hour Scheduler", systemImage: "clock.arrow.2.circlepath")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        Toggle("", isOn: fiveHourBinding)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .labelsHidden()
+                    }
+
+                    Picker("Mode", selection: fiveHourModeBinding) {
+                        Text("Adaptive").tag("adaptive")
+                        Text("Manual").tag("manual")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+
+                    if model.settings.fiveHourMode == "adaptive" {
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Work start").font(.caption2).foregroundStyle(.secondary)
+                                TextField("08:00", text: $model.settings.busyStartLocal)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(width: 78)
+                            }
+                            Image(systemName: "arrow.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 14)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Work end").font(.caption2).foregroundStyle(.secondary)
+                                TextField("17:00", text: $model.settings.busyEndLocal)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(width: 78)
+                            }
+                            Spacer()
+                            Button("Save") {
+                                model.saveConfiguration()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(model.busy)
+                            .padding(.top, 14)
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Active weekdays")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 4) {
+                                ForEach(weekdayOptions, id: \.day) { item in
+                                    let selected = model.settings.activeWeekdays.contains(item.day)
+                                    Button {
+                                        model.toggleWeekday(item.day)
+                                    } label: {
+                                        Text(item.label)
+                                            .font(.caption2.weight(.medium))
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 4)
+                                            .background(
+                                                selected ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.08),
+                                                in: RoundedRectangle(cornerRadius: 5)
+                                            )
+                                            .foregroundStyle(selected ? Color.accentColor : .secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Enter the remaining time in your active 5-hour window:")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            HStack {
+                                Stepper("\(model.fiveHourRemainingHours) h", value: $model.fiveHourRemainingHours, in: 0...4)
+                                    .font(.caption)
+                                Stepper("\(model.fiveHourRemainingMinutes) m", value: $model.fiveHourRemainingMinutes, in: 0...59)
+                                    .font(.caption)
+                                Spacer()
+                                Button("Set Anchor") {
+                                    model.saveWindowAnchor("five_hour")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(model.busy)
+                            }
+                            if model.fiveHourCalibrationNeeded && !model.fiveHourCalibrationError.isEmpty {
+                                Text(model.fiveHourCalibrationError)
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                }
+
+                // Weekly Limit
+                toolbarCard {
+                    HStack {
+                        Label("Weekly Trigger", systemImage: "calendar")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        Toggle("", isOn: weeklyBinding)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .labelsHidden()
+                    }
+                    Text(model.weeklyIsCalibrated ? "Update last reset time" : "When did the weekly limit last reset?")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        DatePicker("", selection: $model.weeklyAnchorDate,
+                                   displayedComponents: [.date, .hourAndMinute])
+                            .datePickerStyle(.compact)
+                            .labelsHidden()
+                        Spacer()
+                        Button(model.weeklyIsCalibrated ? "Update" : "Save") {
+                            model.saveWindowAnchor("weekly")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(model.busy)
+                    }
+                    if let result = model.weeklyLastResultText {
+                        Text(result).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+
+                // General & Menu Bar
+                toolbarCard {
+                    HStack(spacing: 6) {
+                        Text("Timezone")
+                            .font(.caption.weight(.medium))
+                        Spacer()
+                        TextField("Europe/Berlin", text: $model.settings.timezone)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 150)
+                        Button("Local") {
+                            model.settings.timezone = TimeZone.current.identifier
+                            model.saveConfiguration()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Use system timezone (\(TimeZone.current.identifier))")
                         Button("Save") {
-                            model.settings.fiveHourMode = "adaptive"
                             model.saveConfiguration()
                         }
                         .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(model.busy)
                     }
-                    Text("Weekdays · Maximum quota")
-                        .font(.caption).foregroundStyle(.secondary)
                     Divider()
-                    LabeledContent("Today's anchors", value: model.todayAnchorPreview)
-                    LabeledContent("Observed reset", value: model.observedResetText)
-                    LabeledContent("Source / freshness", value: model.usageSourceText)
-                    LabeledContent("Plan confidence", value: model.adaptiveConfidence)
-                    HStack {
-                        Button("Sync now") { model.syncUsage() }
-                            .disabled(model.busy)
-                        Spacer()
-                    }
-                    DisclosureGroup("Manuel override") {
+                    Toggle("Show countdown in menu bar", isOn: menuBarCountdownBinding)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .font(.caption)
+                }
+
+                // Claude Settings (collapsible so Settings stays uncluttered)
+                toolbarCard {
+                    DisclosureGroup("Claude Request Settings", isExpanded: $showClaudeAdvanced) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Enter the remaining time in your Claude window to use a fixed anchor.")
-                                .font(.caption).foregroundStyle(.secondary)
                             HStack {
-                                Stepper("\(model.fiveHourRemainingHours) h", value: $model.fiveHourRemainingHours, in: 0...4)
-                                Stepper("\(model.fiveHourRemainingMinutes) m", value: $model.fiveHourRemainingMinutes, in: 0...59)
+                                Text("Model").font(.caption)
                                 Spacer()
-                                Button("Set manually") {
-                                    model.settings.fiveHourMode = "manual"
-                                    model.saveConfiguration()
-                                    model.saveWindowAnchor("five_hour")
+                                Picker("", selection: modelBinding) {
+                                    ForEach(["auto", "haiku", "sonnet", "opus"], id: \.self, content: Text.init)
                                 }
+                                .frame(width: 110)
+                            }
+                            HStack {
+                                Text("Timeout").font(.caption)
+                                Spacer()
+                                Stepper("\(model.settings.timeout) s", value: $model.settings.timeout, in: 10...1800)
+                                    .font(.caption)
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Prompt").font(.caption)
+                                TextField("Enter prompt…", text: $model.settings.prompt, axis: .vertical)
+                                    .textFieldStyle(.roundedBorder)
+                                    .lineLimit(2...4)
+                                    .font(.caption)
+                            }
+                            HStack {
+                                Spacer()
+                                Button("Save Request Settings") {
+                                    model.saveConfiguration()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(model.busy)
                             }
                         }
                         .padding(.top, 6)
                     }
-                }
-
-                // Weekly calibration
-                calibrationCard(
-                    title: "Weekly Limit",
-                    icon: "calendar",
-                    isEnabled: $model.settings.weeklyEnabled,
-                    isCalibrated: model.weeklyIsCalibrated,
-                    countdown: model.weeklyCountdown,
-                    nextRunText: model.weeklyNextRunText,
-                    lastResult: model.weeklyLastResultText,
-                    calibrationNeeded: model.weeklyCalibrationNeeded,
-                    calibrationError: model.weeklyCalibrationError
-                ) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(model.weeklyIsCalibrated ? "Update reset time" : "When was the last reset?")
-                            .font(.caption).foregroundStyle(.secondary)
-                        HStack(spacing: 8) {
-                            DatePicker("", selection: $model.weeklyAnchorDate,
-                                       displayedComponents: [.date, .hourAndMinute])
-                                .datePickerStyle(.compact)
-                                .labelsHidden()
-                            Spacer()
-                            Button(model.weeklyIsCalibrated ? "Update" : "Save") {
-                                model.saveWindowAnchor("weekly")
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(model.busy)
-                        }
-                    }
-                }
-
-                // Claude settings
-                settingsCard {
-                    HStack {
-                        Text("Model").font(.subheadline)
-                        Spacer()
-                        Picker("", selection: $model.settings.model) {
-                            ForEach(["auto", "haiku", "sonnet", "opus"], id: \.self, content: Text.init)
-                        }
-                        .frame(width: 120)
-                    }
-                    Divider()
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Prompt").font(.subheadline)
-                        TextField("Enter prompt…", text: $model.settings.prompt, axis: .vertical)
-                            .textFieldStyle(.roundedBorder)
-                            .lineLimit(3...6)
-                    }
-                    Divider()
-                    HStack {
-                        Text("Timeout").font(.subheadline)
-                        Spacer()
-                        Stepper("\(model.settings.timeout) sn", value: $model.settings.timeout, in: 10...1800)
-                    }
-                    Divider()
-                    HStack {
-                        Button("Run now") { model.perform(["run", "--trigger", "macos_ui"]) }
-                            .disabled(model.busy)
-                        Spacer()
-                        Button("Save") { model.saveConfiguration() }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(model.busy)
-                    }
+                    .font(.caption.weight(.semibold))
                 }
             }
-            .padding(16)
+            .padding(14)
         }
     }
 
@@ -279,47 +782,43 @@ struct ContentView: View {
 
     private var telegramTab: some View {
         ScrollView {
-            VStack(spacing: 12) {
-                // ── Bot Status & Enable ───────────────────────────────────────
-                settingsCard {
-                    HStack(spacing: 12) {
+            VStack(spacing: 10) {
+                // Bot Status & Enable
+                toolbarCard {
+                    HStack(spacing: 10) {
                         ZStack {
                             Circle()
                                 .fill(model.telegramWorkerRunning ? Color.green.opacity(0.15) : Color.secondary.opacity(0.1))
-                                .frame(width: 40, height: 40)
+                                .frame(width: 32, height: 32)
                             Image(systemName: "paperplane.fill")
                                 .foregroundStyle(model.telegramWorkerRunning ? .green : .secondary)
-                                .font(.system(size: 18))
+                                .font(.system(size: 14))
                         }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Telegram Bot").font(.subheadline).fontWeight(.semibold)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Telegram Bot").font(.caption.weight(.semibold))
                             HStack(spacing: 5) {
                                 Circle()
                                     .fill(telegramDetailDotColor)
                                     .frame(width: 6, height: 6)
                                 Text(telegramDetailLabel)
-                                    .font(.caption)
+                                    .font(.caption2)
                                     .foregroundStyle(telegramDetailDotColor)
                             }
                         }
                         Spacer()
-                        Toggle("", isOn: $model.settings.telegramEnabled).labelsHidden()
+                        Toggle("", isOn: telegramBinding)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .labelsHidden()
                     }
-                    if model.settings.telegramEnabled {
+                    if model.settings.telegramEnabled && model.telegramTokenAvailable == false {
                         Divider()
-                        if model.telegramTokenAvailable == false {
-                            Text("Telegram token not found in Keychain. Enter it below to start the bot.")
-                                .font(.caption).foregroundStyle(.red)
-                        } else {
-                            Text("Sleep prevention requests that macOS stay awake. Lid-close or system sleep can still pause the bot.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                        Text("Telegram token not found in Keychain. Enter it below to start the bot.")
+                            .font(.caption2)
+                            .foregroundStyle(.red)
                     }
-                }
-
-                // ── Service Controls ─────────────────────────────────────────
-                settingsCard {
-                    HStack(spacing: 8) {
+                    Divider()
+                    HStack(spacing: 6) {
                         Button {
                             model.perform(["service", "telegram", "start"])
                         } label: {
@@ -328,6 +827,7 @@ struct ContentView: View {
                         }
                         .disabled(model.busy || model.telegramBotRunning)
                         .buttonStyle(.bordered)
+                        .controlSize(.small)
 
                         Button {
                             model.perform(["service", "telegram", "stop"])
@@ -337,6 +837,7 @@ struct ContentView: View {
                         }
                         .disabled(model.busy || !model.telegramBotRunning)
                         .buttonStyle(.bordered)
+                        .controlSize(.small)
                         .tint(.red)
 
                         Button {
@@ -347,116 +848,106 @@ struct ContentView: View {
                         }
                         .disabled(model.busy)
                         .buttonStyle(.bordered)
-                    }
-                    Divider()
-                    HStack {
-                        Button("Test connection") { model.telegramTest() }
+                        .controlSize(.small)
+
+                        Button("Test") { model.telegramTest() }
                             .disabled(model.busy)
-                        Spacer()
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                     }
                 }
 
-                // ── Bot Token ────────────────────────────────────────────────
-                settingsCard {
+                // Bot Token
+                toolbarCard {
                     HStack {
                         Label("Bot Token", systemImage: "key.fill")
-                            .font(.subheadline).fontWeight(.semibold)
+                            .font(.caption.weight(.semibold))
                         Spacer()
                         HStack(spacing: 4) {
                             Circle()
                                 .fill(model.telegramTokenConfigured ? Color.green : Color.orange)
-                                .frame(width: 7, height: 7)
+                                .frame(width: 6, height: 6)
                             Text(model.telegramTokenConfigured ? "Saved" : "Not saved")
                                 .font(.caption2)
                                 .foregroundStyle(model.telegramTokenConfigured ? .green : .orange)
                         }
                     }
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         SecureField("Token from BotFather", text: $model.telegramToken)
                             .textFieldStyle(.roundedBorder)
+                            .font(.caption)
                         Button("Save") { model.transferTelegramCredential() }
-                            .disabled(model.telegramToken.isEmpty)
+                            .disabled(model.telegramToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             .buttonStyle(.borderedProminent)
-                    }
-                    if !model.telegramTokenConfigured {
-                        HStack(spacing: 6) {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption)
-                            Text("Without a token, the bot cannot start and pairing cannot be done.")
-                                .font(.caption).foregroundStyle(.orange)
-                        }
-                    } else {
-                        Text("Token has been securely saved to Keychain.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .controlSize(.small)
                     }
                 }
 
-                // ── Pairing ──────────────────────────────────────────────────
-                settingsCard {
+                // Pairing
+                toolbarCard {
                     Label("Secure Pairing", systemImage: "link.badge.plus")
-                        .font(.subheadline).fontWeight(.semibold)
-                    Text("Send this command to the bot:").font(.caption).foregroundStyle(.secondary)
-                    Text("/pair \(model.telegramPairCode)")
-                        .font(.system(.body, design: .monospaced))
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
-                        .textSelection(.enabled)
-                    HStack(spacing: 8) {
-                        Button("Pair and activate") { model.pairTelegram() }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(model.busy)
-                        Button("New code") { model.renewTelegramPairCode() }
+                        .font(.caption.weight(.semibold))
+                    Text("Send this command to your bot, then click Pair:")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Text("/pair \(model.telegramPairCode)")
+                            .font(.system(.caption, design: .monospaced))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                            .textSelection(.enabled)
+                        Button {
+                            model.copyToClipboard("/pair \(model.telegramPairCode)", feedback: "Copied /pair command")
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Copy /pair command")
                     }
-                    Text("When pairing is complete, user and chat IDs are added automatically.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Button("Pair & Activate") { model.pairTelegram() }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(model.busy)
+                        Button("New Code") { model.renewTelegramPairCode() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
                 }
 
-                // ── User Management ──────────────────────────────────────────
-                settingsCard {
+                // Authorized Users
+                toolbarCard {
                     HStack {
                         Label("Authorized Users", systemImage: "person.2.fill")
-                            .font(.subheadline).fontWeight(.semibold)
+                            .font(.caption.weight(.semibold))
                         Spacer()
                         Button { model.loadTelegramUsers() } label: {
-                            Image(systemName: "arrow.clockwise").font(.caption)
+                            Image(systemName: "arrow.clockwise").font(.caption2)
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
                     }
-
                     if model.telegramUserList.isEmpty {
-                        Text("No users added yet")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.vertical, 4)
+                        Text("No authorized users")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     } else {
                         VStack(spacing: 4) {
                             ForEach(model.telegramUserList, id: \.self) { uid in
-                                HStack {
-                                    Image(systemName: "person.fill").foregroundStyle(.blue).font(.caption)
-                                    Text(String(uid))
-                                        .font(.system(.body, design: .monospaced))
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    Button {
-                                        model.removeTelegramUser(uid)
-                                    } label: {
-                                        Image(systemName: "minus.circle.fill").foregroundStyle(.red)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(model.busy)
+                                idRow(icon: "person.fill", tint: .blue, value: uid) {
+                                    model.removeTelegramUser(uid)
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
                             }
                         }
                     }
-
-                    Divider()
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         TextField("Add user ID", text: $model.newTelegramUserID)
                             .textFieldStyle(.roundedBorder)
+                            .font(.caption)
                         Button {
                             model.addTelegramUser()
                         } label: {
@@ -467,43 +958,27 @@ struct ContentView: View {
                     }
                 }
 
-                // ── Chat Management ──────────────────────────────────────────
-                settingsCard {
+                // Authorized Chats
+                toolbarCard {
                     Label("Authorized Chats", systemImage: "bubble.left.and.bubble.right.fill")
-                        .font(.subheadline).fontWeight(.semibold)
-
+                        .font(.caption.weight(.semibold))
                     if model.telegramChatList.isEmpty {
-                        Text("No chats added yet")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.vertical, 4)
+                        Text("No authorized chats")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     } else {
                         VStack(spacing: 4) {
                             ForEach(model.telegramChatList, id: \.self) { cid in
-                                HStack {
-                                    Image(systemName: "bubble.left.fill").foregroundStyle(.teal).font(.caption)
-                                    Text(String(cid))
-                                        .font(.system(.body, design: .monospaced))
-                                    Spacer()
-                                    Button {
-                                        model.removeTelegramChat(cid)
-                                    } label: {
-                                        Image(systemName: "minus.circle.fill").foregroundStyle(.red)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(model.busy)
+                                idRow(icon: "bubble.left.fill", tint: .teal, value: cid) {
+                                    model.removeTelegramChat(cid)
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
                             }
                         }
                     }
-
-                    Divider()
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         TextField("Add chat ID", text: $model.newTelegramChatID)
                             .textFieldStyle(.roundedBorder)
+                            .font(.caption)
                         Button {
                             model.addTelegramChat()
                         } label: {
@@ -514,134 +989,156 @@ struct ContentView: View {
                     }
                 }
 
-                // ── Notification Settings ────────────────────────────────────
-                settingsCard {
-                    Label("Notification Settings", systemImage: "bell.fill")
-                        .font(.subheadline).fontWeight(.semibold)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Notification Target").font(.caption).foregroundStyle(.secondary)
+                // Notification Settings
+                toolbarCard {
+                    Label("Notifications", systemImage: "bell.fill")
+                        .font(.caption.weight(.semibold))
+                    HStack(spacing: 6) {
                         TextField("Chat or channel ID", text: $model.settings.notificationID)
                             .textFieldStyle(.roundedBorder)
+                            .font(.caption)
+                        Button("Save") {
+                            model.saveConfiguration()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(model.busy)
                     }
-                    Toggle("Notification target is a channel", isOn: $model.settings.notificationIsChannel)
-                        .font(.subheadline)
-                    Text("Notifications are sent to this target (results, errors, calibration warnings).")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Toggle("Target is a channel", isOn: $model.settings.notificationIsChannel)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .font(.caption)
                 }
             }
-            .padding(16)
+            .padding(14)
         }
     }
 
-    // MARK: – Bottom bar
+    // MARK: – Footer Bar
 
-    private var bottomBar: some View {
+    private var footerBar: some View {
         HStack(spacing: 8) {
-            // Result / error inline
             Group {
                 if let error = model.lastError {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.red)
-                        .font(.caption)
-                        .lineLimit(2)
-                } else if !model.statusText.isEmpty && model.statusText != "Not checked yet" {
+                        .font(.caption2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(error)
+                } else {
                     Text(model.statusText)
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Button("Refresh") { model.perform(["status"]) }
-                .disabled(model.busy)
+            Button {
+                model.perform(["status"])
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(model.busy)
+            .help("Refresh status")
+
+            Button {
+                model.openLogsFolder()
+            } label: {
+                Image(systemName: "folder")
+                    .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Open logs folder")
+
+            Button {
+                model.quitApp()
+            } label: {
+                Image(systemName: "power")
+                    .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Quit Claude Window Starter")
         }
     }
 
-    // MARK: – Reusable components
+    // MARK: – Helpers & Reusable Views
+
+    private let weekdayOptions: [(day: Int, label: String)] = [
+        (1, "M"), (2, "T"), (3, "W"), (4, "T"), (5, "F"), (6, "S"), (7, "S"),
+    ]
+
+    private func usageColor(_ percent: Double) -> Color {
+        if percent >= 90 { return .red }
+        if percent >= 70 { return .orange }
+        return .green
+    }
+
+    private func confidenceColor(_ confidence: String) -> Color {
+        switch confidence {
+        case "observed": return .green
+        case "estimated": return .orange
+        default: return .secondary
+        }
+    }
 
     @ViewBuilder
-    private func settingsCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func toolbarCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             content()
         }
-        .padding(14)
+        .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.separator, lineWidth: 0.5))
+        .background(.background, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(.separator, lineWidth: 0.5))
     }
 
     @ViewBuilder
-    private func calibrationCard<Input: View>(
-        title: String,
+    private func compactBanner<Action: View>(
         icon: String,
-        isEnabled: Binding<Bool>,
-        isCalibrated: Bool,
-        countdown: String,
-        nextRunText: String,
-        lastResult: String?,
-        calibrationNeeded: Bool,
-        calibrationError: String,
-        @ViewBuilder input: () -> Input
+        color: Color,
+        message: String,
+        @ViewBuilder action: () -> Action
     ) -> some View {
-        settingsCard {
-            // Title row
-            HStack(spacing: 8) {
-                Image(systemName: icon).foregroundStyle(.blue)
-                Text(title).font(.subheadline).fontWeight(.medium)
-                Spacer()
-                Toggle("", isOn: isEnabled).labelsHidden()
-            }
-
-            // Countdown row (only when calibrated)
-            if isCalibrated {
-                HStack {
-                    Text(countdown)
-                        .font(.system(.title3, design: .monospaced))
-                        .fontWeight(.semibold)
-                    Spacer()
-                    Text(nextRunText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 4)
-                .padding(.horizontal, 10)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-            }
-
-            // Warning: enabled but not calibrated
-            if isEnabled.wrappedValue && !isCalibrated {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.caption)
-                    Text("Must be calibrated before automation can run").font(.caption).foregroundStyle(.red)
-                }
-            }
-
-            Divider()
-
-            // Input section
-            input()
-
-            // Last result
-            if let result = lastResult {
-                Text(result).font(.caption).foregroundStyle(.secondary)
-            }
-
-            // Calibration error banner
-            if calibrationNeeded {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Calibration error").fontWeight(.medium).font(.caption)
-                        if !calibrationError.isEmpty {
-                            Text(calibrationError).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .padding(8)
-                .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
-            }
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .foregroundStyle(color)
+                .font(.caption)
+            Text(message)
+                .font(.caption)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            action()
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(color.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(color.opacity(0.25), lineWidth: 0.5))
+    }
+
+    @ViewBuilder
+    private func idRow(icon: String, tint: Color, value: Int64, onRemove: @escaping () -> Void) -> some View {
+        HStack {
+            Image(systemName: icon).foregroundStyle(tint).font(.caption2)
+            Text(String(value))
+                .font(.system(.caption, design: .monospaced))
+            Spacer()
+            Button(action: onRemove) {
+                Image(systemName: "minus.circle.fill").foregroundStyle(.red).font(.caption)
+            }
+            .buttonStyle(.plain)
+            .disabled(model.busy)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
     }
 }
 
@@ -660,6 +1157,20 @@ struct StatusPill: View {
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
         .background(.quaternary, in: Capsule())
+    }
+}
+
+struct BadgePill: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.12), in: Capsule())
     }
 }
 

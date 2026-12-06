@@ -8,12 +8,28 @@ struct ClaudeWindowStarterApp: App {
     var body: some Scene {
         MenuBarExtra {
             ContentView(model: model)
-                .frame(width: 560, height: 680)
+                .frame(width: 400, height: 540)
         } label: {
-            Image(nsImage: MenuBarTemplateIcon.image)
-                .accessibilityLabel("Claude Window Starter")
+            MenuBarLabel(model: model)
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+private struct MenuBarLabel: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            HStack(spacing: 4) {
+                Image(nsImage: MenuBarTemplateIcon.image)
+                if let countdown = model.menuBarCountdownText(now: context.date) {
+                    Text(countdown)
+                        .font(.caption.monospacedDigit())
+                }
+            }
+            .accessibilityLabel("Claude Window Starter")
+        }
     }
 }
 

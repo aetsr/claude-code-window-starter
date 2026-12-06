@@ -171,6 +171,7 @@ def _status(paths: AppPaths) -> dict[str, Any]:
         "telegram_token_available": telegram_token_available,
         "windows": windows_status,
         "schedule": adaptive,
+        "usage_observation": state.get("usage_observation"),
         "next_run_at": legacy_next,
         "last_run": state.get("last_run"),
         "health": health_report(paths),

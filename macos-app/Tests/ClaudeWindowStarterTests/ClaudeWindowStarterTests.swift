@@ -75,4 +75,116 @@ final class ClaudeWindowStarterTests: XCTestCase {
             ]
         )
     }
+
+    @MainActor
+    func testParseStatusPopulatesUsageAndScheduleActions() throws {
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        let resetFive = iso.string(from: now.addingTimeInterval(3600 * 3))
+        let resetWeek = iso.string(from: now.addingTimeInterval(86400 * 2))
+        let nextAction = iso.string(from: now.addingTimeInterval(1800))
+        let captured = iso.string(from: now.addingTimeInterval(-60))
+
+        let jsonString = """
+        {
+          "enabled": true,
+          "background_enabled": false,
+          "timezone": "Europe/Berlin",
+          "telegram_enabled": false,
+          "windows": {
+            "five_hour": {"enabled": true, "countdown": "—"},
+            "weekly": {"enabled": false, "countdown": "—"}
+          },
+          "schedule": {
+            "confidence": "observed",
+            "status": "scheduled",
+            "usage_source": "oauth_usage_api",
+            "usage_captured_at": "\(captured)",
+            "next_action_at": "\(nextAction)",
+            "observed_window": {"used_percentage": 23.0, "resets_at": "\(resetFive)"},
+            "weekly_window": {"used_percentage": 41.0, "resets_at": "\(resetWeek)"},
+            "today_actions": [
+              {"id": "a1", "scheduled_at": "\(nextAction)", "status": "planned", "confidence": "observed"}
+            ]
+          }
+        }
+        """
+        let decoded = try JSONDecoder().decode(JSONValue.self, from: Data(jsonString.utf8))
+        let model = AppModel(settings: ClientSettings())
+        model.parseStatus(decoded)
+
+        XCTAssertTrue(model.settings.enabled)
+        XCTAssertEqual(model.fiveHourUsagePercent, 23.0)
+        XCTAssertEqual(model.weeklyUsagePercent, 41.0)
+        XCTAssertFalse(model.usageIsStale)
+        XCTAssertEqual(model.todayActions.count, 1)
+        XCTAssertNotNil(model.nextActionDate)
+        XCTAssertEqual(model.adaptiveConfidence, "observed")
+    }
+
+    @MainActor
+    func testParseStatusFallsBackToStaleUsageObservationAndResetsWhenCleared() throws {
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        let captured = iso.string(from: now.addingTimeInterval(-3600))
+        let resetFive = iso.string(from: now.addingTimeInterval(1800))
+
+        let jsonString = """
+        {
+          "enabled": true,
+          "background_enabled": false,
+          "telegram_enabled": false,
+          "schedule": {
+            "confidence": "estimated",
+            "status": "scheduled",
+            "observed_window": null,
+            "weekly_window": null,
+            "today_actions": []
+          },
+          "usage_observation": {
+            "source": "claude_code_cli",
+            "captured_at": "\(captured)",
+            "limits": {
+              "five_hour": {"used_percentage": 55.0, "resets_at": "\(resetFive)"},
+              "weekly": {"used_percentage": 12.0, "resets_at": null}
+            }
+          }
+        }
+        """
+        let decoded = try JSONDecoder().decode(JSONValue.self, from: Data(jsonString.utf8))
+        let model = AppModel(settings: ClientSettings())
+        model.parseStatus(decoded)
+
+        XCTAssertEqual(model.fiveHourUsagePercent, 55.0)
+        XCTAssertEqual(model.weeklyUsagePercent, 12.0)
+        XCTAssertTrue(model.usageIsStale)
+
+        let emptyStatus = try JSONDecoder().decode(
+            JSONValue.self,
+            from: Data(#"{"enabled": false, "schedule": {"today_actions": []}}"#.utf8)
+        )
+        model.parseStatus(emptyStatus)
+        XCTAssertNil(model.fiveHourUsagePercent)
+        XCTAssertNil(model.weeklyUsagePercent)
+        XCTAssertFalse(model.usageIsStale)
+    }
+
+    @MainActor
+    func testWeekdayToggleKeepsAtLeastOneDayAndMenuBarCountdownFormats() {
+        var settings = ClientSettings()
+        settings.activeWeekdays = [1]
+        settings.enabled = true
+        settings.showMenuBarCountdown = true
+        let model = AppModel(settings: settings)
+        model.toggleWeekday(1)
+        XCTAssertEqual(model.settings.activeWeekdays, [1])
+        XCTAssertNotNil(model.lastError)
+
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        model.fiveHourResetDate = now.addingTimeInterval(3600 * 2 + 60 * 15)
+        XCTAssertEqual(model.menuBarCountdownText(now: now), "2h15m")
+        XCTAssertEqual(AppModel.countdown(to: model.fiveHourResetDate, now: now), "2h 15m")
+    }
 }
