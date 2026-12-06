@@ -10,26 +10,20 @@ struct ClaudeWindowStarterApp: App {
             ContentView(model: model)
                 .frame(width: 400, height: 540)
         } label: {
-            MenuBarLabel(model: model)
+            if let countdown = model.menuBarText {
+                Label {
+                    Text(countdown)
+                        .monospacedDigit()
+                } icon: {
+                    Image(nsImage: MenuBarTemplateIcon.image)
+                }
+                .accessibilityLabel("Claude Window Starter")
+            } else {
+                Image(nsImage: MenuBarTemplateIcon.image)
+                    .accessibilityLabel("Claude Window Starter")
+            }
         }
         .menuBarExtraStyle(.window)
-    }
-}
-
-private struct MenuBarLabel: View {
-    @ObservedObject var model: AppModel
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            HStack(spacing: 4) {
-                Image(nsImage: MenuBarTemplateIcon.image)
-                if let countdown = model.menuBarCountdownText(now: context.date) {
-                    Text(countdown)
-                        .font(.caption.monospacedDigit())
-                }
-            }
-            .accessibilityLabel("Claude Window Starter")
-        }
     }
 }
 

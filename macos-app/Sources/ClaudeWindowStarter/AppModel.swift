@@ -64,6 +64,7 @@ final class AppModel: ObservableObject {
     @Published var weeklyResetDate: Date? = nil
     @Published var usageCapturedAt: Date? = nil
     @Published var usageIsStale = false
+    @Published var menuBarText: String? = nil
 
     private(set) var isSavingBackground = false
     private(set) var isApplyingBackendState = false
@@ -71,9 +72,14 @@ final class AppModel: ObservableObject {
     private var isRefreshingStatus = false
     private let backend = BackendClient()
 
-    init(settings: ClientSettings = SettingsStore.load()) {
+    init(settings: ClientSettings = SettingsStore.load(), checkKeychain: Bool? = nil) {
         self.settings = settings
-        self.telegramTokenConfigured = KeychainStore.load(account: "telegram_token") != nil
+        let isRunningTests = NSClassFromString("XCTestCase") != nil
+            || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        let shouldCheckKeychain = checkKeychain ?? !isRunningTests
+        self.telegramTokenConfigured = shouldCheckKeychain
+            ? (KeychainStore.load(account: "telegram_token") != nil)
+            : false
     }
 
     var statusIcon: String {
@@ -206,6 +212,11 @@ final class AppModel: ObservableObject {
     func setShowMenuBarCountdown(_ show: Bool) {
         settings.showMenuBarCountdown = show
         try? SettingsStore.save(settings)
+        updateMenuBarText()
+    }
+
+    func updateMenuBarText(now: Date = Date()) {
+        menuBarText = menuBarCountdownText(now: now)
     }
 
     func toggleWeekday(_ day: Int) {
@@ -687,6 +698,7 @@ final class AppModel: ObservableObject {
         }
         if case .object? = object["pending_automatic"] { pendingAutomatic = true } else { pendingAutomatic = false }
         if case .object? = object["automatic_blocked"] { automationBlocked = true } else { automationBlocked = false }
+        updateMenuBarText()
     }
 
     private func parseUsageSnapshot(_ value: JSONValue?, stale: Bool) {

@@ -31,11 +31,20 @@ if [[ -z "$PYTHON" ]]; then
   exit 2
 fi
 
+BUILD_TMP=""
+cleanup_build_tmp() {
+  if [[ -n "$BUILD_TMP" ]] && [[ -d "$BUILD_TMP" ]]; then
+    rm -rf "$BUILD_TMP"
+  fi
+}
+trap cleanup_build_tmp EXIT
+
 APP_SOURCE="$SOURCE_ROOT/payload/Claude Window Starter.app"
 if [[ ! -d "$APP_SOURCE" ]]; then
   command -v swift >/dev/null || { echo "Source installation requires Swift 6+. Use an installer ZIP to avoid building." >&2; exit 2; }
-  "$SOURCE_ROOT/scripts/build-macos-app.sh" "$SOURCE_ROOT/dist"
-  APP_SOURCE="$SOURCE_ROOT/dist/Claude Window Starter.app"
+  BUILD_TMP="$(mktemp -d "${TMPDIR:-/tmp}/cws-install-build.XXXXXX")"
+  "$SOURCE_ROOT/scripts/build-macos-app.sh" "$BUILD_TMP"
+  APP_SOURCE="$BUILD_TMP/Claude Window Starter.app"
 fi
 PYTHONPATH="$SOURCE_ROOT/backend" "$PYTHON" -m claude_starter.installation \
   --source "$SOURCE_ROOT" --app "$APP_SOURCE" --app-destination "$APP_DESTINATION"
